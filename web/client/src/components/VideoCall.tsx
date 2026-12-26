@@ -202,6 +202,12 @@ export default function VideoCall({ localStream, remoteStream, callError, userId
 
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  useEffect(() => {
+    return () => {
+      if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+    };
+  }, []);
+
   const sendChat = useCallback(() => {
     const text = chatInput.trim();
     if (!text) return;
@@ -338,7 +344,7 @@ export default function VideoCall({ localStream, remoteStream, callError, userId
           <CtrlButton onClick={onEnd} label="End call" tone="danger" size="lg">
             <PhoneOff size={22} />
           </CtrlButton>
-          <CtrlButton onClick={() => { onEnd(); onNext?.(); }} label="Next stranger">
+          <CtrlButton onClick={() => onNext?.()} label="Next stranger">
             <SkipForward size={19} />
           </CtrlButton>
           {remoteStream?.getAudioTracks().length ? (

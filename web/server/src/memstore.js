@@ -68,7 +68,7 @@ export async function dequeueMatch(userId, myGender, myPref, myInterests, myLang
 
   // Score each candidate — higher = better match
   let bestIdx   = -1;
-  let bestScore = -1;
+  let bestScore = -Infinity;
 
   for (let i = 0; i < queue.length; i++) {
     const c = queue[i];

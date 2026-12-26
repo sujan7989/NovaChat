@@ -121,11 +121,9 @@ export function isValidLanguages(languages) {
 
 export function sanitizeString(str, maxLength = MAX_MESSAGE_SIZE) {
   if (typeof str !== "string") return "";
-  return str
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .trim()
-    .slice(0, maxLength);
+  // Do NOT HTML-escape here — React JSX escapes text on render, so escaping
+  // on the server causes double-escaped entities like "&lt;" in chat bubbles.
+  return str.trim().slice(0, maxLength);
 }
 
 export function isValidDataUrl(dataUrl) {

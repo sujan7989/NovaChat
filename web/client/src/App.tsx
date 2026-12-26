@@ -93,7 +93,9 @@ export default function App() {
           {screen.state === "landing" && (
             <Landing onStart={() => setScreen((s) => ({ ...s, state: "setup" }))} />
           )}
-          {screen.state === "setup" && <Setup onDone={handleSetupDone} />}
+          {screen.state === "setup" && (
+            <Setup onDone={handleSetupDone} onBack={() => setScreen((s) => ({ ...s, state: "landing" }))} />
+          )}
           {screen.state === "chatting" && screen.profile && (
             <ErrorBoundary>
               <Chat profile={screen.profile} onStop={() => setScreen({ state: "landing", profile: null })} />

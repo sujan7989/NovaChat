@@ -67,7 +67,7 @@ export function validateMessagePayload(payload) {
     return { error: "Invalid payload format" };
   }
 
-  const { userId, text } = payload;
+  const { userId, text, clientMsgId } = payload;
 
   if (!userId) {
     return { error: "Missing userId" };
@@ -85,7 +85,10 @@ export function validateMessagePayload(payload) {
     return { error: "Empty message" };
   }
 
-  return { data: { userId, text: sanitized } };
+  const safeClientMsgId =
+    typeof clientMsgId === "string" && clientMsgId.length <= 64 ? clientMsgId : undefined;
+
+  return { data: { userId, text: sanitized, clientMsgId: safeClientMsgId } };
 }
 
 /**

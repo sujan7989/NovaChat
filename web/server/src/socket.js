@@ -38,6 +38,7 @@ function makeRateLimiter() {
 }
 
 let _io = null;
+let _cleanupInterval = null;
 
 export function getOnlineCount() {
   return _io ? _io.sockets.sockets.size : 0;
@@ -55,28 +56,51 @@ function broadcastOnlineCount() {
   if (_io) _io.emit("online_count", { count: getOnlineCount() });
 }
 
+async function isBanned(userId) {
+  try {
+    const count = await getStore().getReportCount(userId);
+    return count >= REPORT_BAN_THRESHOLD;
+  } catch {
+    return false;
+  }
+}
+
+function getBoundUser(socket) {
+  return socketToUser.get(socket.id) || null;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
-// doMatch: emit matched to both users, increment stat.
+// doMatch: emit matched IMMEDIATELY (never block on Groq AI), then stream
+// an optional icebreaker asynchronously if configured.
 // ─────────────────────────────────────────────────────────────────────────────
 async function doMatch(io, socketA, socketB, shared, partnerVibesForA, partnerVibesForB) {
-  generateIcebreaker(shared, partnerVibesForA).then(icebreaker => {
-    io.to(socketA).emit("matched", { shared, partnerVibes: partnerVibesForA, icebreaker });
-    io.to(socketB).emit("matched", { shared, icebreaker });
-  }).catch(() => {
-    io.to(socketA).emit("matched", { shared, partnerVibes: partnerVibesForA });
-    io.to(socketB).emit("matched", { shared });
-  });
+  io.to(socketA).emit("matched", { shared, partnerVibes: partnerVibesForA });
+  io.to(socketB).emit("matched", { shared, partnerVibes: partnerVibesForB });
+
   await getStore().incrementStat("active_chats");
+
+  // Non-blocking AI icebreaker
+  const combinedVibes = [...new Set([...(partnerVibesForA || []), ...(partnerVibesForB || [])])];
+  generateIcebreaker(shared, combinedVibes)
+    .then((icebreaker) => {
+      if (!icebreaker) return;
+      io.to(socketA).emit("icebreaker", { text: icebreaker });
+      io.to(socketB).emit("icebreaker", { text: icebreaker });
+    })
+    .catch(() => {});
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // autoRequeue: after a pair breaks, immediately try to match the freed user.
-// If no match yet, enqueue them and emit "queued".
-// This is the key fix for the N-person problem — no manual clicking needed.
 // ─────────────────────────────────────────────────────────────────────────────
 async function autoRequeue(io, userId) {
   const ps = userToSocket.get(userId);
-  if (!ps) return; // user offline
+  if (!ps) return;
+
+  if (await isBanned(userId)) {
+    io.to(ps).emit("banned");
+    return;
+  }
 
   const prefs = userPrefs.get(userId);
   if (!prefs) {
@@ -92,16 +116,15 @@ async function autoRequeue(io, userId) {
     if (match) {
       const rps = userToSocket.get(match.partnerId);
       if (rps) {
-        await doMatch(io, ps, rps, match.shared, match.partnerVibes, []);
+        const partnerVibesForB = prefs.vibes || [];
+        await doMatch(io, ps, rps, match.shared, match.partnerVibes, partnerVibesForB);
         logger.info(`Auto-rematch: ${userId} <-> ${match.partnerId}`);
       } else {
-        // matched user's socket gone — undo and try again
         await getStore().removePair(userId);
         await getStore().enqueue(userId, prefs.gender, prefs.pref, prefs.interests, prefs.languages, prefs.vibes);
         io.to(ps).emit("queued");
       }
     } else {
-      // in queue now, waiting
       io.to(ps).emit("queued");
     }
   } catch (err) {
@@ -119,7 +142,6 @@ async function breakPair(io, userId, { requeueSelf = false } = {}) {
     const ps = userToSocket.get(partnerId);
     if (ps) io.to(ps).emit("stranger_left");
     await getStore().decrementStat("active_chats").catch(() => {});
-    // Immediately re-queue the freed partner — no manual click needed
     await autoRequeue(io, partnerId);
     logger.info(`breakPair: ${userId} freed ${partnerId}`);
   }
@@ -145,7 +167,12 @@ export function initSocket(io) {
 
       const { userId, gender, pref, interests, languages, vibes } = v.data;
 
-      // Clean up stale socket mapping from previous connection
+      if (await isBanned(userId)) {
+        socket.emit("banned");
+        socket.disconnect(true);
+        return;
+      }
+
       const prevSocket = userToSocket.get(userId);
       if (prevSocket && prevSocket !== socket.id) {
         socketToUser.delete(prevSocket);
@@ -157,7 +184,6 @@ export function initSocket(io) {
       logger.info(`Find: ${userId} (${gender}, pref=${pref})`);
 
       try {
-        // Clear stale session if any
         const stale = await getStore().getPartner(userId);
         if (stale) {
           await disconnectUser(userId);
@@ -168,17 +194,16 @@ export function initSocket(io) {
         if (match) {
           const ps = userToSocket.get(match.partnerId);
           if (ps) {
-            await doMatch(io, socket.id, ps, match.shared, match.partnerVibes, []);
+            await doMatch(io, socket.id, ps, match.shared, match.partnerVibes, vibes);
             logger.info(`Matched: ${userId} <-> ${match.partnerId}`);
           } else {
-            // Ghost partner — undo and retry
             await getStore().removePair(userId);
             await getStore().removeFromQueue(userId);
             const rematch = await findOrQueue(userId, gender, pref, interests, languages, vibes);
             if (rematch) {
               const rps = userToSocket.get(rematch.partnerId);
               if (rps) {
-                await doMatch(io, socket.id, rps, rematch.shared, rematch.partnerVibes, []);
+                await doMatch(io, socket.id, rps, rematch.shared, rematch.partnerVibes, vibes);
                 logger.info(`Rematch: ${userId} <-> ${rematch.partnerId}`);
               } else {
                 await getStore().removePair(userId);
@@ -203,22 +228,30 @@ export function initSocket(io) {
       if (!msgRateOk()) { socket.emit("rate_limited", { msg: "Slow down!" }); return; }
       const v = validateMessagePayload(payload);
       if (v.error) return;
-      const { userId, text } = v.data;
+      const boundId = getBoundUser(socket);
+      if (!boundId) return;
+      const { text, clientMsgId } = v.data;
+
+      if (await isBanned(boundId)) {
+        socket.emit("banned");
+        socket.disconnect(true);
+        return;
+      }
 
       let cleanText = text;
       let wasProfane = false;
       try {
         if (filter.isProfane(text)) { wasProfane = true; cleanText = filter.clean(text); }
       } catch {}
-      if (wasProfane) socket.emit("moderation_warning", { msg: "⚠️ Message filtered." });
+      if (wasProfane) socket.emit("moderation_warning", { msg: "Message filtered for safety." });
 
       try {
-        const partnerId = await getStore().getPartner(userId);
+        const partnerId = await getStore().getPartner(boundId);
         if (!partnerId) return;
         const ps = userToSocket.get(partnerId);
         if (ps) {
           io.to(ps).emit("message", { text: cleanText, from: "stranger" });
-          socket.emit("message_delivered", { text });
+          socket.emit("message_delivered", { text, clientMsgId });
         }
       } catch (err) { logger.error(`message error: ${err.message}`); }
     });
@@ -228,10 +261,17 @@ export function initSocket(io) {
       if (!msgRateOk()) { socket.emit("rate_limited", { msg: "Slow down!" }); return; }
       const v = validateImagePayload(payload);
       if (v.error) { socket.emit("error_msg", { msg: v.error }); return; }
-      const { userId, dataUrl, caption } = v.data;
+      const boundId = getBoundUser(socket);
+      if (!boundId) return;
+      const { dataUrl, caption } = v.data;
       if (dataUrl.length > MAX_IMAGE_BASE64) { socket.emit("error_msg", { msg: "Image too large (max 5MB)." }); return; }
+      if (await isBanned(boundId)) {
+        socket.emit("banned");
+        socket.disconnect(true);
+        return;
+      }
       try {
-        const partnerId = await getStore().getPartner(userId);
+        const partnerId = await getStore().getPartner(boundId);
         if (!partnerId) return;
         const ps = userToSocket.get(partnerId);
         if (ps) io.to(ps).emit("image", { dataUrl, caption, from: "stranger" });
@@ -242,37 +282,46 @@ export function initSocket(io) {
     socket.on("typing", async (payload) => {
       const v = validateTypingPayload(payload);
       if (v.error) return;
-      const { userId, isTyping } = v.data;
+      const boundId = getBoundUser(socket);
+      if (!boundId) return;
       try {
-        const partnerId = await getStore().getPartner(userId);
+        const partnerId = await getStore().getPartner(boundId);
         if (!partnerId) return;
         const ps = userToSocket.get(partnerId);
-        if (ps) io.to(ps).emit("typing", { isTyping });
+        if (ps) io.to(ps).emit("typing", { isTyping: v.data.isTyping });
       } catch (err) { logger.error(`typing error: ${err.message}`); }
     });
 
     // ── videochat:message ────────────────────────────────────────────────────
     socket.on("videochat:message", async (payload) => {
-      if (!msgRateOk()) return;
+      if (!msgRateOk()) { socket.emit("rate_limited", { msg: "Slow down!" }); return; }
       const v = validateVideoChatMessagePayload(payload);
       if (v.error) return;
-      const { userId, text } = v.data;
+      const boundId = getBoundUser(socket);
+      if (!boundId) return;
+      let cleanText = v.data.text;
       try {
-        const partnerId = await getStore().getPartner(userId);
+        if (filter.isProfane(cleanText)) cleanText = filter.clean(cleanText);
+      } catch {}
+      try {
+        const partnerId = await getStore().getPartner(boundId);
         if (!partnerId) return;
         const ps = userToSocket.get(partnerId);
-        if (ps) io.to(ps).emit("videochat:message", { text });
+        if (ps) io.to(ps).emit("videochat:message", { text: cleanText });
       } catch (err) { logger.error(`videochat:message error: ${err.message}`); }
     });
 
     // ── videochat:typing ─────────────────────────────────────────────────────
     socket.on("videochat:typing", async (payload) => {
-      if (!payload?.userId) return;
+      const v = validateTypingPayload(payload);
+      if (v.error) return;
+      const boundId = getBoundUser(socket);
+      if (!boundId) return;
       try {
-        const partnerId = await getStore().getPartner(payload.userId);
+        const partnerId = await getStore().getPartner(boundId);
         if (!partnerId) return;
         const ps = userToSocket.get(partnerId);
-        if (ps) io.to(ps).emit("videochat:typing", { isTyping: !!payload.isTyping });
+        if (ps) io.to(ps).emit("videochat:typing", { isTyping: v.data.isTyping });
       } catch {}
     });
 
@@ -280,12 +329,13 @@ export function initSocket(io) {
     socket.on("webrtc:offer", async (payload) => {
       const v = validateWebRTCPayload(payload);
       if (v.error) return;
-      const { userId, offer } = v.data;
+      const boundId = getBoundUser(socket);
+      if (!boundId) return;
       try {
-        const partnerId = await getStore().getPartner(userId);
+        const partnerId = await getStore().getPartner(boundId);
         if (!partnerId) return;
         const ps = userToSocket.get(partnerId);
-        if (ps) io.to(ps).emit("webrtc:offer", { offer });
+        if (ps) io.to(ps).emit("webrtc:offer", { offer: v.data.offer });
       } catch (err) { logger.error(`webrtc:offer error: ${err.message}`); }
     });
 
@@ -293,12 +343,13 @@ export function initSocket(io) {
     socket.on("webrtc:answer", async (payload) => {
       const v = validateWebRTCPayload(payload);
       if (v.error) return;
-      const { userId, answer } = v.data;
+      const boundId = getBoundUser(socket);
+      if (!boundId) return;
       try {
-        const partnerId = await getStore().getPartner(userId);
+        const partnerId = await getStore().getPartner(boundId);
         if (!partnerId) return;
         const ps = userToSocket.get(partnerId);
-        if (ps) io.to(ps).emit("webrtc:answer", { answer });
+        if (ps) io.to(ps).emit("webrtc:answer", { answer: v.data.answer });
       } catch (err) { logger.error(`webrtc:answer error: ${err.message}`); }
     });
 
@@ -306,52 +357,72 @@ export function initSocket(io) {
     socket.on("webrtc:ice", async (payload) => {
       const v = validateWebRTCPayload(payload);
       if (v.error) return;
-      const { userId, candidate } = v.data;
+      const boundId = getBoundUser(socket);
+      if (!boundId) return;
       try {
-        const partnerId = await getStore().getPartner(userId);
+        const partnerId = await getStore().getPartner(boundId);
         if (!partnerId) return;
         const ps = userToSocket.get(partnerId);
-        if (ps) io.to(ps).emit("webrtc:ice", { candidate });
+        if (ps) io.to(ps).emit("webrtc:ice", { candidate: v.data.candidate });
       } catch (err) { logger.error(`webrtc:ice error: ${err.message}`); }
     });
 
-    // ── webrtc:end ───────────────────────────────────────────────────────────
+    // ── webrtc:end / webrtc:decline ──────────────────────────────────────────
     socket.on("webrtc:end", async (payload) => {
       const v = validateUserIdPayload(payload);
       if (v.error) return;
-      const { userId } = v.data;
+      const boundId = getBoundUser(socket);
+      if (!boundId) return;
       try {
-        const partnerId = await getStore().getPartner(userId);
+        const partnerId = await getStore().getPartner(boundId);
         if (!partnerId) return;
         const ps = userToSocket.get(partnerId);
         if (ps) io.to(ps).emit("webrtc:end");
       } catch (err) { logger.error(`webrtc:end error: ${err.message}`); }
     });
 
+    socket.on("webrtc:decline", async (payload) => {
+      const v = validateUserIdPayload(payload);
+      if (v.error) return;
+      const boundId = getBoundUser(socket);
+      if (!boundId) return;
+      try {
+        const partnerId = await getStore().getPartner(boundId);
+        if (!partnerId) return;
+        const ps = userToSocket.get(partnerId);
+        if (ps) io.to(ps).emit("webrtc:decline");
+      } catch (err) { logger.error(`webrtc:decline error: ${err.message}`); }
+    });
+
     // ── next ─────────────────────────────────────────────────────────────────
-    // User presses "Next stranger": break current pair, requeue BOTH users.
     socket.on("next", async (payload) => {
       const v = validateFindPayload(payload);
       if (v.error) { socket.emit("error_msg", { msg: v.error }); return; }
       const { userId, gender, pref, interests, languages, vibes } = v.data;
 
-      // Update prefs in case they changed
-      userPrefs.set(userId, { gender, pref, interests, languages, vibes });
+      if (await isBanned(userId)) {
+        socket.emit("banned");
+        socket.disconnect(true);
+        return;
+      }
+
+      const boundId = getBoundUser(socket) || userId;
+      socketToUser.set(socket.id, boundId);
+      userToSocket.set(boundId, socket.id);
+      userPrefs.set(boundId, { gender, pref, interests, languages, vibes });
 
       try {
-        // Break pair — partner gets stranger_left + auto-requeue
-        await breakPair(io, userId, { requeueSelf: false });
+        await breakPair(io, boundId, { requeueSelf: false });
 
-        // Now queue self
-        const match = await findOrQueue(userId, gender, pref, interests, languages, vibes);
+        const match = await findOrQueue(boundId, gender, pref, interests, languages, vibes);
         if (match) {
           const ps = userToSocket.get(match.partnerId);
           if (ps) {
-            await doMatch(io, socket.id, ps, match.shared, match.partnerVibes, []);
-            logger.info(`Next match: ${userId} <-> ${match.partnerId}`);
+            await doMatch(io, socket.id, ps, match.shared, match.partnerVibes, vibes);
+            logger.info(`Next match: ${boundId} <-> ${match.partnerId}`);
           } else {
-            await getStore().removePair(userId);
-            await getStore().enqueue(userId, gender, pref, interests, languages, vibes);
+            await getStore().removePair(boundId);
+            await getStore().enqueue(boundId, gender, pref, interests, languages, vibes);
             socket.emit("queued");
           }
         } else {
@@ -364,13 +435,13 @@ export function initSocket(io) {
     });
 
     // ── stop ─────────────────────────────────────────────────────────────────
-    // User leaves chat entirely — break pair, requeue partner, don't requeue self.
     socket.on("stop", async (payload) => {
       const v = validateUserIdPayload(payload);
       if (v.error) return;
-      const { userId } = v.data;
+      const boundId = getBoundUser(socket);
+      if (!boundId) return;
       try {
-        await breakPair(io, userId, { requeueSelf: false });
+        await breakPair(io, boundId, { requeueSelf: false });
         socket.emit("stopped");
       } catch (err) { logger.error(`stop error: ${err.message}`); }
     });
@@ -379,13 +450,14 @@ export function initSocket(io) {
     socket.on("report", async (payload) => {
       const v = validateUserIdPayload(payload);
       if (v.error) return;
-      const { userId } = v.data;
+      const boundId = getBoundUser(socket);
+      if (!boundId) return;
       try {
         const s = getStore();
-        const partnerId = await s.getPartner(userId);
+        const partnerId = await s.getPartner(boundId);
         if (!partnerId) { socket.emit("error_msg", { msg: "No active chat to report" }); return; }
 
-        await disconnectUser(userId);
+        await disconnectUser(boundId);
         const count = await s.addReport(partnerId);
         await s.decrementStat("active_chats").catch(() => {});
         socket.emit("reported_ok");
@@ -394,19 +466,22 @@ export function initSocket(io) {
         if (ps) {
           if (count >= REPORT_BAN_THRESHOLD) {
             io.to(ps).emit("banned");
-            logger.warn(`${partnerId} banned after ${count} reports`);
+            const partnerSocket = io.sockets.sockets.get(ps);
+            partnerSocket?.disconnect(true);
+            logger.warn(`${partnerId} banned & disconnected after ${count} reports`);
           } else {
             io.to(ps).emit("stranger_left");
             await autoRequeue(io, partnerId);
           }
         }
-        logger.info(`${userId} reported ${partnerId} (count: ${count})`);
+        logger.info(`${boundId} reported ${partnerId} (count: ${count})`);
       } catch (err) { logger.error(`report error: ${err.message}`); }
     });
 
     // ── submit_for_summary ───────────────────────────────────────────────────
     socket.on("submit_for_summary", async (payload) => {
-      if (!payload?.userId || !Array.isArray(payload.messages)) return;
+      const boundId = getBoundUser(socket);
+      if (!boundId || !Array.isArray(payload?.messages)) return;
       try {
         const summary = await summarizeConversation(payload.messages);
         if (summary) socket.emit("chat_summary", { summary });
@@ -415,13 +490,14 @@ export function initSocket(io) {
 
     // ── rate_stranger ────────────────────────────────────────────────────────
     socket.on("rate_stranger", async (payload) => {
-      if (!payload || typeof payload !== "object") return;
-      const { userId, stars } = payload;
-      if (!userId || typeof stars !== "number" || stars < 1 || stars > 5) return;
+      const boundId = getBoundUser(socket);
+      if (!boundId || !payload || typeof payload !== "object") return;
+      const { stars } = payload;
+      if (typeof stars !== "number" || stars < 1 || stars > 5) return;
       try {
-        const recentPartner = await getStore().getRecentPartner(userId).catch(() => null);
+        const recentPartner = await getStore().getRecentPartner(boundId).catch(() => null);
         if (recentPartner) {
-          await getStore().addRating(userId, recentPartner, Math.round(stars));
+          await getStore().addRating(boundId, recentPartner, Math.round(stars));
           socket.emit("rating_saved");
         }
       } catch (err) { logger.error(`rate_stranger error: ${err.message}`); }
@@ -434,7 +510,6 @@ export function initSocket(io) {
         if (userToSocket.get(userId) === socket.id) {
           userToSocket.delete(userId);
           try {
-            // Break pair and auto-requeue partner
             await breakPair(io, userId, { requeueSelf: false });
           } catch (err) {
             logger.error(`disconnect cleanup error: ${err.message}`);
@@ -452,8 +527,8 @@ export function initSocket(io) {
     });
   });
 
-  // Periodic cleanup every 2 minutes — remove dead socket mappings
-  setInterval(async () => {
+  if (_cleanupInterval) clearInterval(_cleanupInterval);
+  _cleanupInterval = setInterval(async () => {
     try {
       const s = getStore();
       for (const [userId, socketId] of userToSocket.entries()) {
@@ -469,4 +544,5 @@ export function initSocket(io) {
       logger.error(`Cleanup error: ${err.message}`);
     }
   }, 120_000);
+  _cleanupInterval.unref();
 }

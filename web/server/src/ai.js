@@ -4,7 +4,7 @@ const logger = createLogger("ai");
 
 // Groq is optional — if no API key, AI features are silently disabled
 let groq = null;
-const MODEL = "llama3-8b-8192";
+const MODEL = process.env.GROQ_MODEL || "llama-3.1-8b-instant";
 
 async function getGroq() {
   if (groq !== null) return groq;

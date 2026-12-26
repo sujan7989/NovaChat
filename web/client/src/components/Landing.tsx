@@ -98,12 +98,14 @@ export default function Landing({ onStart }: Props) {
           </span>
         </div>
 
-        <Wordmark size={44} className="mb-7" />
+        <div className="mb-7 animate-float-soft">
+          <Wordmark size={44} />
+        </div>
 
-        <h1 className="text-[34px] font-semibold leading-[1.08] tracking-[-0.03em] sm:text-[44px]">
+        <h1 className="text-[36px] font-semibold leading-[1.06] tracking-[-0.03em] sm:text-[48px]">
           <span className="text-gradient">Talk to someone</span>
           <br />
-          <span className="text-fg-subtle">in seconds.</span>
+          <span className="text-fg-muted">in seconds.</span>
         </h1>
 
         <p className="mt-4 max-w-sm text-[15px] leading-relaxed text-fg-muted">
@@ -111,35 +113,37 @@ export default function Landing({ onStart }: Props) {
         </p>
 
         <div className="mt-9 w-full max-w-xs">
-          <Button size="lg" className="w-full group" onClick={handleStart}>
+          <Button size="lg" className="btn-sheen w-full group animate-ring-pulse" onClick={handleStart}>
             Start chatting
             <ArrowRight
               size={17}
-              className="transition-transform duration-200 group-hover:translate-x-0.5"
+              className="transition-transform duration-200 group-hover:translate-x-1"
             />
           </Button>
         </div>
 
         {/* Trust row */}
-        <div className="mt-8 flex items-center gap-5 rounded-full glass px-5 py-2">
+        <div className="mt-8 flex items-center gap-5 rounded-full glass px-5 py-2.5">
           {TRUST.map(({ icon: Icon, label }) => (
-            <div key={label} className="flex items-center gap-1.5 text-fg-muted">
+            <div key={label} className="flex items-center gap-1.5 text-fg-muted transition-colors hover:text-fg">
               <Icon size={14} strokeWidth={2} className="text-accent-hover" />
               <span className="text-xs font-medium">{label}</span>
             </div>
           ))}
         </div>
 
-        <div className="mt-10 hidden items-center gap-3 sm:flex">
+        <div className="mt-8 hidden items-center gap-2.5 text-[11px] text-fg-muted/80 sm:flex">
           <span className="h-px w-6 bg-line-strong" />
-          <kbd className="rounded border border-white/[0.09] bg-white/[0.05] px-1.5 py-0.5 text-[10px] font-medium tracking-wide text-fg-subtle">
+          <span>Press</span>
+          <kbd className="rounded-md border border-white/[0.14] bg-white/[0.08] px-2 py-0.5 text-[10px] font-semibold tracking-wide text-fg">
             Enter
           </kbd>
+          <span>to start</span>
           <span className="h-px w-6 bg-line-strong" />
         </div>
       </div>
 
-      <p className="absolute bottom-5 z-10 px-6 text-center text-[11px] text-fg-subtle/70">
+      <p className="absolute bottom-5 z-10 px-6 text-center text-[11.5px] text-fg-muted/75">
         Be respectful. Abuse results in a ban.
       </p>
     </div>

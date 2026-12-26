@@ -4,6 +4,7 @@ export type AppState = "landing" | "setup" | "searching" | "chatting";
 
 export interface Message {
   id: string;
+  clientMsgId?: string;
   from: "me" | "stranger";
   type: "text" | "image";
   text?: string;

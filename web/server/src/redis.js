@@ -111,10 +111,12 @@ export async function dequeueMatch(userId, myGender, myPref, myInterests, myLang
 
   if (!bestRaw) return null;
 
-  const chosen = JSON.parse(bestRaw);
+  // Atomically remove chosen candidate so concurrent find() calls cannot
+  // match the same queued user simultaneously.
+  const removed = await redis.lrem("queue:all", 1, bestRaw);
+  if (removed === 0) return null;
 
-  // Remove chosen from queue
-  await redis.lrem("queue:all", 1, bestRaw);
+  const chosen = JSON.parse(bestRaw);
 
   const shared = myInts.filter(x => chosen.interests.includes(x));
   return { partnerId: chosen.userId, shared, partnerVibes: chosen.vibes || [] };

@@ -5,15 +5,11 @@ import socket, { apiUrl } from "./socket";
 // Always fetch from the server — it returns fresh Metered credentials.
 // The static fallback below only fires if the server is completely unreachable.
 async function getIceServers(): Promise<RTCIceServer[]> {
-  // Static fallback using the same Metered workspace (global endpoint).
-  // These match the credentials the server already has hardcoded.
+  // Public STUN fallback only — managed TURN credentials come from the server.
   const staticFallback: RTCIceServer[] = [
     { urls: "stun:stun.relay.metered.ca:80" },
     { urls: "stun:stun.l.google.com:19302" },
-    { urls: "turn:global.relay.metered.ca:80",                 username: "93c7303126b0252c421f26df", credential: "o0dyuZ/1paS5QxsR" },
-    { urls: "turn:global.relay.metered.ca:80?transport=tcp",   username: "93c7303126b0252c421f26df", credential: "o0dyuZ/1paS5QxsR" },
-    { urls: "turn:global.relay.metered.ca:443",                username: "93c7303126b0252c421f26df", credential: "o0dyuZ/1paS5QxsR" },
-    { urls: "turns:global.relay.metered.ca:443?transport=tcp", username: "93c7303126b0252c421f26df", credential: "o0dyuZ/1paS5QxsR" },
+    { urls: "stun:stun1.l.google.com:19302" },
   ];
 
   try {
@@ -211,6 +207,11 @@ export function useWebRTC(userId: string) {
     cleanup();
   }, [userId, cleanup]);
 
-  return { localStream, remoteStream, callError, startCall, handleOffer, handleAnswer, handleIce, endCall, cleanup };
+  const declineCall = useCallback(() => {
+    socket.emit("webrtc:decline", { userId });
+    cleanup();
+  }, [userId, cleanup]);
+
+  return { localStream, remoteStream, callError, startCall, handleOffer, handleAnswer, handleIce, endCall, declineCall, cleanup };
 }
 

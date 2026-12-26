@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import {
   Gamepad2, Music, Film, Cpu, BookOpen, Plane, Pizza, Laugh, Palette, Trophy,
-  FlaskConical, Sparkles, Camera, Theater, Dumbbell, Dices, Globe, MapPin,
+  FlaskConical, Sparkles, Camera, Theater, Dumbbell, Dices, Globe,
   MessageCircle, Users, MoonStar, Clock, Heart, Brain, Flame, Snowflake,
   Check, ArrowRight, ArrowLeft, type LucideIcon,
 } from "lucide-react";
@@ -36,6 +36,7 @@ const INTERESTS: Option[] = [
 ];
 
 const LANGUAGES: { code: string; label: string; glyph: string; icon?: LucideIcon }[] = [
+  { code: "english", label: "English", glyph: "EN", icon: Globe },
   { code: "telugu", label: "Telugu", glyph: "తె" },
   { code: "hindi", label: "Hindi", glyph: "हि" },
   { code: "tamil", label: "Tamil", glyph: "த" },
@@ -46,9 +47,6 @@ const LANGUAGES: { code: string; label: string; glyph: string; icon?: LucideIcon
   { code: "punjabi", label: "Punjabi", glyph: "ਪੰ" },
   { code: "gujarati", label: "Gujarati", glyph: "ગુ" },
   { code: "odia", label: "Odia", glyph: "ଓ" },
-  { code: "english", label: "English", glyph: "EN", icon: Globe },
-  { code: "andhra", label: "Andhra", glyph: "AP", icon: MapPin },
-  { code: "telangana", label: "Telangana", glyph: "TS", icon: MapPin },
 ];
 
 const VIBES: Option[] = [
@@ -76,13 +74,14 @@ const PREFS: { value: Pref; label: string }[] = [
 
 interface Props {
   onDone: (gender: Gender, pref: Pref, interests: string[], languages: string[], vibes: string[]) => void;
+  onBack?: () => void;
 }
 
-const STEP_TITLES = ["About you", "Your interests", "Your language", "Your vibe"];
+const STEP_TITLES = ["About you", "Your interests", "Your languages", "Your vibe"];
 const STEP_SUBS = [
   "Help us find the right match for you.",
   "Select any that apply — we match on shared ones.",
-  "Pick a language to meet people who speak it.",
+  "Pick one or more languages to meet people who speak them.",
   "Set the energy you're bringing today.",
 ];
 
@@ -166,7 +165,7 @@ function Pill({
   );
 }
 
-export default function Setup({ onDone }: Props) {
+export default function Setup({ onDone, onBack }: Props) {
   const [step, setStep] = useState(1);
   const [gender, setGender] = useState<Gender | null>(null);
   const [pref, setPref] = useState<Pref>("any");
@@ -233,28 +232,38 @@ export default function Setup({ onDone }: Props) {
 
       {/* Header */}
       <header className="relative z-10 flex shrink-0 items-center justify-between px-5 pt-5">
-        <LogoMark size={28} />
-        <span className="text-[12px] font-medium tabular-nums text-fg-subtle">
+        <button
+          type="button"
+          onClick={onBack}
+          aria-label="Back to home"
+          className="group flex items-center gap-2 rounded-xl transition-opacity hover:opacity-85 active:scale-95"
+        >
+          <LogoMark size={28} />
+          <span className="hidden text-[13px] font-medium text-fg-muted transition-colors group-hover:text-fg sm:inline">
+            NovaChat
+          </span>
+        </button>
+        <span className="text-[12px] font-medium tabular-nums text-fg-muted">
           {step === 1 ? "Quick match" : `Optional filters ${progressStep} of 3`}
         </span>
       </header>
 
-      {/* Progress rail */}
-      <div className="relative z-10 mx-auto mt-4 flex w-full max-w-2xl shrink-0 gap-1.5 px-5">
-        {progressItems.map((t, i) => (
-          <div
-            key={t}
-            className={cx(
-              "h-1 flex-1 rounded-full transition-colors duration-300",
-              step === 1
-                ? "bg-accent/60"
-                : progressStep > i + 1
+      {/* Progress rail — only show for optional filter steps */}
+      {step > 1 && (
+        <div className="relative z-10 mx-auto mt-4 flex w-full max-w-2xl shrink-0 gap-1.5 px-5">
+          {progressItems.map((t, i) => (
+            <div
+              key={t}
+              className={cx(
+                "h-1 flex-1 rounded-full transition-all duration-300",
+                progressStep > i + 1
                   ? "bg-accent"
-                  : progressStep === i + 1 ? "bg-accent/60" : "bg-line"
-            )}
-          />
-        ))}
-      </div>
+                  : progressStep === i + 1 ? "bg-accent/70 shadow-[0_0_12px_rgba(110,107,245,0.6)]" : "bg-line"
+              )}
+            />
+          ))}
+        </div>
+      )}
 
       {/* Step body */}
       <main key={step} className="relative z-10 flex-1 overflow-y-auto px-5 py-7">
@@ -358,7 +367,7 @@ export default function Setup({ onDone }: Props) {
           )}
           <Button
             size="lg"
-            className="group flex-1"
+            className="btn-sheen group flex-1"
             disabled={!canContinue}
             onClick={step === 1 ? () => finish(false) : next}
           >

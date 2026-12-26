@@ -7,11 +7,27 @@ import rateLimit from "express-rate-limit";
 import { initStore, getStore, closeStore } from "./store.js";
 import { initSocket, getOnlineCount } from "./socket.js";
 import { createLogger } from "./logger.js";
-import { getPublicConfig, SHUTDOWN_TIMEOUT } from "./config.js";
+import { CLIENT_URL, NODE_ENV, getPublicConfig, SHUTDOWN_TIMEOUT } from "./config.js";
 import healthMonitor from "./monitoring.js";
 
 const logger = createLogger("server");
 const PORT = process.env.PORT || 4000;
+
+// Build CORS origin allowlist from CLIENT_URL (supports comma-separated origins).
+const ALLOWED_ORIGINS = new Set(
+  CLIENT_URL.split(",").map((u) => u.trim().replace(/\/+$/, "")).filter(Boolean)
+);
+if (NODE_ENV !== "production") {
+  ALLOWED_ORIGINS.add("http://localhost:5173");
+  ALLOWED_ORIGINS.add("http://127.0.0.1:5173");
+}
+const corsOriginCheck = (origin, callback) => {
+  // Allow same-origin / server-to-server / curl requests (no Origin header)
+  if (!origin) return callback(null, true);
+  const normalized = origin.replace(/\/+$/, "");
+  if (ALLOWED_ORIGINS.has(normalized)) return callback(null, true);
+  return callback(null, false);
+};
 
 const app = express();
 // Behind a reverse proxy (Railway / Vercel / nginx) — trust the first hop so
@@ -20,19 +36,18 @@ app.set("trust proxy", 1);
 
 const httpServer = createServer(app);
 const io = new Server(httpServer, {
-  cors: { origin: "*", methods: ["GET", "POST"] },
+  cors: { origin: corsOriginCheck, methods: ["GET", "POST"], credentials: true },
   maxHttpBufferSize: 6 * 1024 * 1024,
-  pingTimeout: 25000,    // Increased to 25s for better video call stability on slow networks
-  pingInterval: 10000,   // Reduced to 10s for faster dead connection detection
-  connectTimeout: 45000, // Increased to 45s for slower mobile networks
+  pingTimeout: 25000,
+  pingInterval: 10000,
+  connectTimeout: 45000,
   transports: ["websocket", "polling"],
-  // Allow more connections per IP for better video call support
   allowUpgrades: true,
 });
 
 // CORS must be first — ensures headers on ALL responses including errors
-app.use(cors({ origin: "*", methods: ["GET", "POST", "OPTIONS"] }));
-app.options("*", cors({ origin: "*" }));
+app.use(cors({ origin: corsOriginCheck, methods: ["GET", "POST", "OPTIONS"], credentials: true }));
+app.options("*", cors({ origin: corsOriginCheck, credentials: true }));
 // helmet with relaxed CSP so Socket.IO and the SPA still work
 app.use(helmet({
   contentSecurityPolicy: false,
@@ -67,16 +82,12 @@ app.get("/api/config", (req, res) => {
 const ICE_CACHE_TTL_MS = 5 * 60 * 1000; // 5 min — short cache so config changes apply fast
 let iceCache = { at: 0, servers: null };
 
-// Real Metered TURN credentials — used when no managed API key is set.
-// These are static credentials from the novachat-2026 Metered workspace.
+// Public STUN fallback — never hardcode TURN credentials in source control.
+// Configure METERED_API_KEY or XIRSYS_IDENT/XIRSYS_SECRET in env for TURN relay.
 const FREE_ICE_FALLBACK = [
   { urls: "stun:stun.relay.metered.ca:80" },
   { urls: "stun:stun.l.google.com:19302" },
   { urls: "stun:stun1.l.google.com:19302" },
-  { urls: "turn:global.relay.metered.ca:80",                 username: "93c7303126b0252c421f26df", credential: "o0dyuZ/1paS5QxsR" },
-  { urls: "turn:global.relay.metered.ca:80?transport=tcp",   username: "93c7303126b0252c421f26df", credential: "o0dyuZ/1paS5QxsR" },
-  { urls: "turn:global.relay.metered.ca:443",                username: "93c7303126b0252c421f26df", credential: "o0dyuZ/1paS5QxsR" },
-  { urls: "turns:global.relay.metered.ca:443?transport=tcp", username: "93c7303126b0252c421f26df", credential: "o0dyuZ/1paS5QxsR" },
 ];
 
 async function fetchMeteredIceServers() {
@@ -168,12 +179,17 @@ app.use((req, res) => {
 });
 
 let shuttingDown = false;
+let keepAliveInterval = null;
 
 async function shutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
   logger.info(`${signal} received — graceful shutdown started`);
   healthMonitor.stop();
+  if (keepAliveInterval) {
+    clearInterval(keepAliveInterval);
+    keepAliveInterval = null;
+  }
 
   // Hard deadline — never hang a deploy/restart.
   const forceExit = setTimeout(() => {
@@ -220,20 +236,18 @@ async function boot() {
     });
 
     // Keep-alive self-ping — prevents Render free tier from spinning down.
-    // Pings /api/health every 14 minutes; harmless on paid plans.
-    const selfUrl = process.env.RENDER_EXTERNAL_URL || process.env.CLIENT_URL?.replace(/\/+$/, "").replace("vercel.app", "onrender.com");
+    // Only runs when RENDER_EXTERNAL_URL is explicitly configured.
+    const selfUrl = process.env.RENDER_EXTERNAL_URL?.replace(/\/+$/, "");
     if (process.env.NODE_ENV === "production" && selfUrl) {
-      setInterval(async () => {
+      keepAliveInterval = setInterval(async () => {
         try {
-          const target = selfUrl.includes("onrender.com")
-            ? selfUrl
-            : `http://localhost:${PORT}`;
-          await fetch(`${target}/api/health`);
+          await fetch(`${selfUrl}/api/health`);
           logger.info("Keep-alive ping sent");
         } catch {
           /* ignore */
         }
-      }, 14 * 60 * 1000); // 14 minutes
+      }, 14 * 60 * 1000);
+      keepAliveInterval.unref();
     }
   } catch (err) {
     logger.error(`Failed to start: ${err.message}`);

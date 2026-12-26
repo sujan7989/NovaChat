@@ -79,7 +79,7 @@ User (Browser)
 | Frontend | React 19, TypeScript, Vite, Tailwind CSS v4 |
 | Backend | Node.js, Express, Socket.IO |
 | Database | Redis (Upstash) + in-memory fallback |
-| AI | Groq API (llama3-8b-8192) |
+| AI | Groq API (llama-3.1-8b-instant) |
 | Video | WebRTC + Metered.ca TURN servers |
 | Hosting | Vercel (client) + Render (server) |
 
@@ -156,7 +156,7 @@ node src/index.js
 ```bash
 cd web/client
 npm run dev
-# Set VITE_API_URL=http://localhost:4000 in .env
+# Set VITE_BACKEND_URL=http://localhost:4000 in .env (or leave unset to use Vite proxy)
 ```
 
 Open `http://localhost:5173`
