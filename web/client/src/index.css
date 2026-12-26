@@ -103,6 +103,7 @@ body {
 @keyframes msgInRight { from { opacity: 0; transform: translate3d(10px, 8px, 0) scale(0.97) } to { opacity: 1; transform: translate3d(0, 0, 0) scale(1) } }
 @keyframes floatSoft  { 0%, 100% { transform: translateY(0) } 50% { transform: translateY(-6px) } }
 @keyframes ringPulse  { 0% { box-shadow: 0 0 0 0 rgba(110, 107, 245, 0.5) } 70% { box-shadow: 0 0 0 14px rgba(110, 107, 245, 0) } 100% { box-shadow: 0 0 0 0 rgba(110, 107, 245, 0) } }
+@keyframes spinSmooth { from { transform: rotate(0deg) } to { transform: rotate(360deg) } }
 
 .animate-fade-in     { animation: fadeIn 0.3s var(--ease-out) both; }
 .animate-fade-up     { animation: fadeUp 0.45s var(--ease-out) both; }
@@ -112,6 +113,8 @@ body {
 .animate-msg-left    { animation: msgInLeft 0.26s var(--ease-out) both; }
 .animate-msg-right   { animation: msgInRight 0.26s var(--ease-out) both; }
 .animate-ring-pulse  { animation: ringPulse 2s ease-out infinite; }
+.animate-spin-smooth { animation: spinSmooth 0.9s linear infinite; }
+.animate-spin-slow   { animation: spinSmooth 2.4s linear infinite reverse; }
 
 .btn-sheen {
   position: relative;
@@ -233,9 +236,11 @@ button, a { -webkit-tap-highlight-color: transparent; }
   .safe-bottom { padding-bottom: calc(0.75rem + env(safe-area-inset-bottom)); }
 }
 
-/* Respect users who prefer less motion */
+/* Respect users who prefer less motion (keep essential loading spinners active) */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  *:not(.animate-spin-smooth):not(.animate-spin-slow),
+  *:not(.animate-spin-smooth):not(.animate-spin-slow)::before,
+  *:not(.animate-spin-smooth):not(.animate-spin-slow)::after {
     animation-duration: 0.001ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;

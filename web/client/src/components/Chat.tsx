@@ -150,14 +150,30 @@ function IconButton({
   );
 }
 
-function SearchingVisual() {
+function SearchingVisual({ compact = false }: { compact?: boolean }) {
+  const outer = compact ? "h-20 w-20" : "h-28 w-28";
+  const mid = compact ? "h-14 w-14" : "h-20 w-20";
+  const inner = compact ? "h-10 w-10" : "h-14 w-14";
   return (
-    <div className="relative grid h-[120px] w-[120px] place-items-center">
-      <span className="absolute inset-0 rounded-full border border-white/[0.07]" />
-      <span className="absolute h-[86px] w-[86px] rounded-full border border-white/[0.07]" />
-      <span className="absolute h-[86px] w-[86px] rounded-full border border-accent/40 pulse-ring" />
-      <span className="grid h-16 w-16 place-items-center rounded-full border border-accent/40 bg-accent-soft">
-        <Loader2 size={22} className="animate-spin text-accent-hover" />
+    <div className={cx("relative grid place-items-center", outer)}>
+      <span className="absolute inset-0 rounded-full border border-white/[0.08]" />
+      <span
+        className="animate-spin-smooth absolute inset-0 rounded-full border-2 border-transparent border-t-accent border-r-accent-2/70"
+      />
+      <span className={cx("absolute rounded-full border border-accent/30 pulse-ring", mid)} />
+      <span
+        className={cx(
+          "animate-spin-slow absolute rounded-full border-2 border-transparent border-b-accent-3/60 border-l-accent-hover/80",
+          mid
+        )}
+      />
+      <span
+        className={cx(
+          "relative grid place-items-center rounded-full border border-accent/40 bg-accent-soft backdrop-blur-md",
+          inner
+        )}
+      >
+        <Loader2 size={compact ? 18 : 22} className="animate-spin-smooth text-accent-hover" />
       </span>
     </div>
   );
@@ -584,7 +600,7 @@ export default function Chat({ profile, onStop }: Props) {
         <div className="flex flex-1 flex-col items-center justify-center gap-4 px-4">
           {status === "searching" && (
             <>
-              <SearchingVisual />
+              <SearchingVisual compact />
               <div className="text-center">
                 <p className="text-sm font-medium text-fg">
                   {socketConnected ? "Finding someone" : "Connecting to NovaChat"}
@@ -712,11 +728,8 @@ export default function Chat({ profile, onStop }: Props) {
           )}
         >
           {status === "searching" && messages.length === 0 && (
-            <div className="flex h-full flex-col items-center justify-center gap-4 px-4 text-center animate-fade-up">
-              <div className="relative grid h-16 w-16 place-items-center rounded-full border border-accent/30 bg-accent-soft backdrop-blur-md">
-                <span className="absolute inset-0 rounded-full border border-accent/35 pulse-ring" />
-                <Loader2 size={24} className="animate-spin text-accent-hover" />
-              </div>
+            <div className="flex h-full flex-col items-center justify-center gap-5 px-4 text-center animate-fade-up">
+              <SearchingVisual />
               <div>
                 <p className="text-sm font-medium text-fg">
                   {socketConnected ? "Waiting for a match…" : "Connecting to NovaChat…"}
